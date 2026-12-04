@@ -5,12 +5,6 @@ This repository contains the projects, source files, and resources used in a pra
 
 Este repositorio contiene los proyectos, archivos fuente y recursos utilizados en una demostración práctica de **IBM Bob e IBM App Connect Enterprise (ACE) v13**, mostrando cómo la inteligencia artificial puede acelerar el desarrollo de soluciones de integración.
 
-## Documentation / Documentación
-
-| Language / Idioma | Description / Descripción | Documentation |
-|---|---|---|
-| 🇺🇸 English | Complete explanation of the lab, architecture, technologies, implementation, and resources. | [Read in English](README_EN.md) |
-| 🇪🇸 Español | Explicación completa del laboratorio, arquitectura, tecnologías, implementación y recursos. | [Leer en español](README_ES.md) |
 
 ## Demonstration Video / Video demostrativo
 
