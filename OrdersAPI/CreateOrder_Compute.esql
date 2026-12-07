@@ -1,0 +1,190 @@
+CREATE COMPUTE MODULE CreateOrder_Compute
+	CREATE FUNCTION Main() RETURNS BOOLEAN
+	BEGIN
+		-- ----------------------------------------------------------------
+		-- POST /orders  —  Validate, calculate and respond
+		-- Error format: { "codigo": <int>, "descripcion": "<string>" }
+		-- Success format: { "products": [...], "subtotal", "tax", "total" }
+		-- ----------------------------------------------------------------
+
+		DECLARE productsRef    REFERENCE TO InputRoot.JSON.Data.products;
+		DECLARE productCount   INTEGER 0;
+		DECLARE errorCode      INTEGER 1000;
+
+		-- -------------------------------------------------------
+		-- 1. Validate that the top-level "products" array exists
+		-- -------------------------------------------------------
+		IF NOT LASTMOVE(productsRef) THEN
+			SET errorCode = errorCode + 1;
+			CALL SetErrorResponse(errorCode, 'El campo products es requerido y debe ser un arreglo de productos.');
+			RETURN TRUE;
+		END IF;
+
+		SET productCount = CARDINALITY(InputRoot.JSON.Data.products.Item[]);
+		IF productCount = 0 THEN
+			SET errorCode = errorCode + 1;
+			CALL SetErrorResponse(errorCode, 'El arreglo products no puede estar vacio. Debe contener al menos un producto.');
+			RETURN TRUE;
+		END IF;
+
+		-- -------------------------------------------------------
+		-- 2. Validate each product item
+		-- -------------------------------------------------------
+		DECLARE itemRef     REFERENCE TO InputRoot.JSON.Data.products.Item[1];
+		DECLARE itemIndex   INTEGER 1;
+
+		WHILE LASTMOVE(itemRef) DO
+			DECLARE idVal        INTEGER;
+			DECLARE quantityVal  INTEGER;
+			DECLARE unitPriceVal FLOAT;
+			DECLARE idExists     BOOLEAN FALSE;
+			DECLARE qtyExists    BOOLEAN FALSE;
+			DECLARE priceExists  BOOLEAN FALSE;
+
+			-- Check field presence using CARDINALITY on Item fields
+			IF CARDINALITY(itemRef.id[]) > 0 THEN
+				SET idExists = TRUE;
+			END IF;
+			IF CARDINALITY(itemRef.quantity[]) > 0 THEN
+				SET qtyExists = TRUE;
+			END IF;
+			IF CARDINALITY(itemRef.unitPrice[]) > 0 THEN
+				SET priceExists = TRUE;
+			END IF;
+
+			-- id: required
+			IF NOT idExists THEN
+				SET errorCode = errorCode + 1;
+				CALL SetErrorResponse(errorCode, 'El campo id es requerido en todos los productos (producto en posicion ' || CAST(itemIndex AS CHARACTER) || ').');
+				RETURN TRUE;
+			END IF;
+
+			-- id: must be integer (non-null, positive)
+			SET idVal = CAST(itemRef.id AS INTEGER);
+			IF idVal IS NULL THEN
+				SET errorCode = errorCode + 1;
+				CALL SetErrorResponse(errorCode, 'El campo id debe ser un numero entero (producto en posicion ' || CAST(itemIndex AS CHARACTER) || ').');
+				RETURN TRUE;
+			END IF;
+			IF idVal <= 0 THEN
+				SET errorCode = errorCode + 1;
+				CALL SetErrorResponse(errorCode, 'El campo id debe ser un entero positivo mayor que cero (producto en posicion ' || CAST(itemIndex AS CHARACTER) || ').');
+				RETURN TRUE;
+			END IF;
+
+			-- quantity: required
+			IF NOT qtyExists THEN
+				SET errorCode = errorCode + 1;
+				CALL SetErrorResponse(errorCode, 'El campo quantity es requerido en todos los productos (producto id=' || CAST(idVal AS CHARACTER) || ').');
+				RETURN TRUE;
+			END IF;
+
+			-- quantity: must be integer and positive
+			SET quantityVal = CAST(itemRef.quantity AS INTEGER);
+			IF quantityVal IS NULL THEN
+				SET errorCode = errorCode + 1;
+				CALL SetErrorResponse(errorCode, 'El campo quantity debe ser un numero entero (producto id=' || CAST(idVal AS CHARACTER) || ').');
+				RETURN TRUE;
+			END IF;
+			IF quantityVal <= 0 THEN
+				SET errorCode = errorCode + 1;
+				CALL SetErrorResponse(errorCode, 'El campo quantity debe ser un entero positivo mayor que cero (producto id=' || CAST(idVal AS CHARACTER) || ').');
+				RETURN TRUE;
+			END IF;
+			IF quantityVal > 10000 THEN
+				SET errorCode = errorCode + 1;
+				CALL SetErrorResponse(errorCode, 'El campo quantity supera el valor maximo permitido de 10000 (producto id=' || CAST(idVal AS CHARACTER) || ').');
+				RETURN TRUE;
+			END IF;
+
+			-- unitPrice: required
+			IF NOT priceExists THEN
+				SET errorCode = errorCode + 1;
+				CALL SetErrorResponse(errorCode, 'El campo unitPrice es requerido en todos los productos (producto id=' || CAST(idVal AS CHARACTER) || ').');
+				RETURN TRUE;
+			END IF;
+
+			-- unitPrice: must be numeric and positive
+			SET unitPriceVal = CAST(itemRef.unitPrice AS FLOAT);
+			IF unitPriceVal IS NULL THEN
+				SET errorCode = errorCode + 1;
+				CALL SetErrorResponse(errorCode, 'El campo unitPrice debe ser un numero (producto id=' || CAST(idVal AS CHARACTER) || ').');
+				RETURN TRUE;
+			END IF;
+			IF unitPriceVal <= 0.0 THEN
+				SET errorCode = errorCode + 1;
+				CALL SetErrorResponse(errorCode, 'El campo unitPrice debe ser mayor que cero (producto id=' || CAST(idVal AS CHARACTER) || ').');
+				RETURN TRUE;
+			END IF;
+			IF unitPriceVal > 1000000.0 THEN
+				SET errorCode = errorCode + 1;
+				CALL SetErrorResponse(errorCode, 'El campo unitPrice supera el valor maximo permitido de 1000000 (producto id=' || CAST(idVal AS CHARACTER) || ').');
+				RETURN TRUE;
+			END IF;
+
+			SET itemIndex = itemIndex + 1;
+			MOVE itemRef NEXTSIBLING NAME 'Item';
+		END WHILE;
+
+		-- -------------------------------------------------------
+		-- 3. Build the response — iterate again to populate lines
+		-- -------------------------------------------------------
+		DECLARE subtotal    DECIMAL 0;
+		DECLARE tax         DECIMAL 0;
+		DECLARE total       DECIMAL 0;
+		DECLARE lineTotal   DECIMAL 0;
+		DECLARE outIndex    INTEGER 1;
+
+		SET OutputRoot.Properties        = InputRoot.Properties;
+		CREATE LASTCHILD OF OutputRoot DOMAIN 'JSON';
+		CREATE FIELD OutputRoot.JSON.Data;
+
+		-- Declare the products array in the response
+		CREATE FIELD OutputRoot.JSON.Data.products IDENTITY (JSON.Array)products;
+
+		-- Second pass to build product lines
+		DECLARE srcRef REFERENCE TO InputRoot.JSON.Data.products.Item[1];
+		WHILE LASTMOVE(srcRef) DO
+			SET lineTotal = CAST(srcRef.quantity AS DECIMAL) * CAST(srcRef.unitPrice AS DECIMAL);
+			SET subtotal  = subtotal + lineTotal;
+
+			CREATE LASTCHILD OF OutputRoot.JSON.Data.products TYPE JSON.Object;
+			SET OutputRoot.JSON.Data.products.Item[outIndex].id        = CAST(srcRef.id        AS INTEGER);
+			SET OutputRoot.JSON.Data.products.Item[outIndex].quantity   = CAST(srcRef.quantity  AS INTEGER);
+			SET OutputRoot.JSON.Data.products.Item[outIndex].unitPrice  = CAST(srcRef.unitPrice AS DECIMAL);
+			SET OutputRoot.JSON.Data.products.Item[outIndex].lineTotal  = lineTotal;
+
+			SET outIndex = outIndex + 1;
+			MOVE srcRef NEXTSIBLING NAME 'Item';
+		END WHILE;
+
+		-- -------------------------------------------------------
+		-- 4. Calculate tax (10%) and total
+		-- -------------------------------------------------------
+		SET tax   = subtotal * 0.10;
+		SET total = subtotal + tax;
+
+		SET OutputRoot.JSON.Data.subtotal = subtotal;
+		SET OutputRoot.JSON.Data.tax      = tax;
+		SET OutputRoot.JSON.Data.total    = total;
+
+		-- HTTP 200 OK
+		SET OutputLocalEnvironment.Destination.HTTP.ReplyStatusCode = 200;
+
+		RETURN TRUE;
+	END;
+
+	-- -------------------------------------------------------
+	-- Helper: write a JSON error body and set HTTP 400
+	-- -------------------------------------------------------
+	CREATE PROCEDURE SetErrorResponse(IN pCodigo INTEGER, IN pDescripcion CHARACTER)
+	BEGIN
+		SET OutputRoot.Properties = InputRoot.Properties;
+		CREATE LASTCHILD OF OutputRoot DOMAIN 'JSON';
+		CREATE FIELD OutputRoot.JSON.Data;
+		SET OutputRoot.JSON.Data.codigo      = pCodigo;
+		SET OutputRoot.JSON.Data.descripcion = pDescripcion;
+		SET OutputLocalEnvironment.Destination.HTTP.ReplyStatusCode = 400;
+	END;
+
+END MODULE;
